@@ -1,0 +1,20 @@
+defaults:
+  - _self_
+  - override hydra/job_logging: none
+  - override hydra/hydra_logging: none
+
+takes_dir: data/takes
+take: ???
+# Seconds of the recording to draw; end null = to the last note.
+start: 0
+end: null
+# edited or prediction; null = the edited tab when one is saved.
+source: null
+# null = out_dir/<take>.tab.pdf, with the time span in the name when it is not the whole take.
+out: null
+out_dir: results/takes/pdf
+
+hydra:
+  output_subdir: null
+  run:
+    dir: .

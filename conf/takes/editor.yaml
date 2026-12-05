@@ -6,6 +6,9 @@ defaults:
 takes_dir: data/takes
 host: 127.0.0.1
 port: 8765
+# The technique tagger behind the editor's Predict button (as gtp.pipeline's defaults).
+technique_runs: results/techniques/runs/*_demo_s?
+technique_prior: results/techniques/priors/2026-11-21_16-48-47_tab_prior_5k
 
 # A server writes nothing but take files: no Hydra run dir or saved config.
 hydra:

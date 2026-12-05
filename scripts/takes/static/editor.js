@@ -5,7 +5,21 @@ const PITCH_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#',
 // Same thresholds as gtp.takes: smaller onset edits are float noise; closer onsets on one string are one pluck.
 const ONSET_EPS = 0.001;
 const SAME_PLUCK = 0.03;
-const LAYOUT = { left: 30, ruler: 22, tabTop: 46, gap: 26, wavePad: 26 };
+// The lane between the ruler and the top string holds the palm mutes.
+const LAYOUT = { left: 30, ruler: 22, tabTop: 66, gap: 26, wavePad: 26 };
+// As gtp.takes.TECHNIQUES, in the order they are stored. A slur is a hammer-on or a pull-off: which one follows
+// from the fret of the note before on the string.
+const MARK_ORDER = ['hammer_on', 'pull_off', 'slide', 'bend', 'palm_mute', 'dead'];
+const SLUR = ['hammer_on', 'pull_off'];
+const MARK_BUTTONS = [
+  ['slur', 'H', 'Hammer-on / pull-off'],
+  ['slide', 'S', 'Slide'],
+  ['bend', 'B', 'Bend'],
+  ['palm_mute', 'M', 'Palm mute'],
+  ['dead', 'X', 'Dead note'],
+];
+// A slide or slur links back to the previous note on its string only if that note ended at most this long before.
+const LINK_GAP = 1.5;
 
 const $ = (sel) => document.querySelector(sel);
 const canvas = $('#canvas');
@@ -119,7 +133,13 @@ function editedFromPrediction(prediction) {
     velocity: n.velocity,
     string: n.string,
     fret: n.fret,
+    techniques: n.techniques || [],
   }));
+}
+
+// Tabs saved before techniques existed have notes without the field.
+function withTechniques(notes) {
+  return notes.map((n) => ({ ...n, techniques: n.techniques || [] }));
 }
 
 function closeTake() {
@@ -145,7 +165,7 @@ async function openTake(id) {
     maxFret: take.max_fret,
     meta: take.meta,
     metaFields: take.meta_fields,
-    notes: edited ? edited.notes : editedFromPrediction(prediction),
+    notes: edited ? withTechniques(edited.notes) : editedFromPrediction(prediction),
     status: edited ? edited.status : 'draft',
     baseUpdated: edited ? edited.updated : null,
     savedJson: '',
@@ -167,7 +187,7 @@ async function openTake(id) {
   const draft = readDraft(id);
   if (draft && draft.base === S.baseUpdated && JSON.stringify({ notes: draft.notes, status: draft.status }) !== S.savedJson) {
     if (confirm(`Restore the unsaved edits of this take from ${draft.at}?`)) {
-      S.notes = draft.notes;
+      S.notes = withTechniques(draft.notes);
       S.status = draft.status;
     }
   }
@@ -237,6 +257,69 @@ function conflicts() {
   return ids;
 }
 
+const hasTechnique = (n, kind) => n.techniques.includes(kind);
+const hasSlur = (n) => SLUR.some((k) => hasTechnique(n, k));
+
+// The previous note on each note's string, and the one close enough to draw a slur or slide from.
+function stringNeighbours() {
+  const before = new Map();
+  const linked = new Map();
+  const last = new Map();
+  for (const n of S.notes) {
+    const p = last.get(n.string);
+    if (p) before.set(n, p);
+    if (p && n.start - p.end <= LINK_GAP) linked.set(n, p);
+    last.set(n.string, n);
+  }
+  return { before, linked };
+}
+
+// Keeps every slur named after the direction of its frets, and the marks in one order.
+function tidyTechniques() {
+  const { before } = stringNeighbours();
+  for (const n of S.notes) {
+    if (!n.techniques.length) continue;
+    const p = before.get(n);
+    const slur = p && n.fret < p.fret ? 'pull_off' : 'hammer_on';
+    const marks = new Set(n.techniques.map((k) => (SLUR.includes(k) ? slur : k)));
+    n.techniques = MARK_ORDER.filter((k) => marks.has(k));
+  }
+}
+
+function toggleTechnique(n, kind) {
+  edit(() => {
+    const on = kind === 'slur' ? hasSlur(n) : hasTechnique(n, kind);
+    // A note is reached from the one before by a slur or by a slide, not both.
+    const drop = kind === 'slur' || kind === 'slide' ? [...SLUR, 'slide'] : [kind];
+    n.techniques = n.techniques.filter((k) => !drop.includes(k));
+    if (!on) n.techniques.push(kind === 'slur' ? 'hammer_on' : kind);
+  });
+}
+
+async function predictTechniques() {
+  flushFret();
+  const id = S.id;
+  message('Predicting techniques from the recording…', true);
+  try {
+    const body = JSON.stringify({ notes: S.notes });
+    const res = await api(`/api/takes/${encodeURIComponent(id)}/techniques`, { method: 'POST', body });
+    if (!S || S.id !== id) return;
+    edit(() => {
+      for (const n of S.notes) n.techniques = res.techniques[n.id] || n.techniques;
+    });
+    const marked = S.notes.filter((n) => n.techniques.length).length;
+    message(`Techniques predicted: ${marked} notes marked (Undo brings the old marks back)`, true);
+  } catch (err) {
+    message(`Prediction failed: ${err.message}`);
+  }
+}
+
+function openPdf() {
+  if (isDirty() || !S.baseUpdated) return message('Save first: the PDF is drawn from the saved tab');
+  const span = S.loop && S.region ? `?start=${S.region.start.toFixed(3)}&end=${S.region.end.toFixed(3)}` : '';
+  window.open(`/api/takes/${encodeURIComponent(S.id)}/tab.pdf${span}`, '_blank');
+}
+
 function nextId() {
   return Math.max(-1, ...S.prediction.notes.map((n) => n.id), ...S.notes.map((n) => n.id)) + 1;
 }
@@ -268,6 +351,7 @@ function edit(fn) {
   if (S.history.length > 500) S.history.shift();
   S.future = [];
   sortNotes();
+  tidyTechniques();
   changed();
   return true;
 }
@@ -361,6 +445,7 @@ function addNote(start, string) {
     velocity: null,
     string,
     fret: 0,
+    techniques: [],
   };
   edit(() => {
     S.notes.push(n);
@@ -386,7 +471,7 @@ function revert() {
     const id = S.notes.some((x) => x.id === ghost.id) ? nextId() : ghost.id;
     const { pitch, start, end, velocity, string, fret } = ghost;
     edit(() => {
-      S.notes.push({ id, source_id: ghost.id, pitch, start, end, velocity, string, fret });
+      S.notes.push({ id, source_id: ghost.id, pitch, start, end, velocity, string, fret, techniques: ghost.techniques || [] });
       S.selected = { kind: 'note', id };
     });
   }
@@ -678,6 +763,94 @@ function roundRect(x, y, w, h, r) {
   ctx2d.roundRect(x, y, w, h, r);
 }
 
+function drawSlur(c, from, b, letter) {
+  const x0 = from ? from.x + from.w / 2 : b.x - 10;
+  const x1 = b.x + b.w / 2;
+  const y = b.y - 11;
+  const rise = Math.min(7, 3 + (x1 - x0) * 0.15);
+  c.beginPath();
+  c.moveTo(x0, y);
+  c.quadraticCurveTo((x0 + x1) / 2, y - 2 * rise, x1, y);
+  c.stroke();
+  c.fillText(letter, (x0 + x1) / 2, y - rise - 6);
+}
+
+function drawSlide(c, from, b, dir) {
+  // Far apart boxes get only the last stretch of the line, so it still reads as a slant.
+  let xa = from ? Math.max(from.x + from.w, b.x - 18) : b.x - 14;
+  let xb = from ? b.x : b.x - 2;
+  if (xb - xa < 10) {
+    xa = (xa + xb) / 2 - 5;
+    xb = xa + 10;
+  }
+  c.beginPath();
+  c.moveTo(xa, b.y + 5 * dir);
+  c.lineTo(xb, b.y - 5 * dir);
+  c.stroke();
+}
+
+function drawBend(c, b) {
+  const x = b.x + b.w + 7;
+  c.beginPath();
+  c.moveTo(b.x + b.w, b.y);
+  c.quadraticCurveTo(x, b.y, x, b.y - 14);
+  c.stroke();
+  c.beginPath();
+  c.moveTo(x, b.y - 20);
+  c.lineTo(x - 3.5, b.y - 13);
+  c.lineTo(x + 3.5, b.y - 13);
+  c.closePath();
+  c.fill();
+}
+
+function drawPalmMutes(c, boxes) {
+  const y = LAYOUT.ruler + 13;
+  const muted = [...boxes].filter(([n]) => hasTechnique(n, 'palm_mute'));
+  c.textAlign = 'left';
+  for (let i = 0; i < muted.length; ) {
+    let j = i;
+    while (j + 1 < muted.length && muted[j + 1][0].start - muted[j][0].end <= LINK_GAP) j++;
+    const x0 = muted[i][1].x;
+    const x1 = Math.max(...muted.slice(i, j + 1).map(([, b]) => b.x + b.w));
+    c.fillText('P.M.', x0, y);
+    const xd = x0 + c.measureText('P.M.').width + 4;
+    if (j > i && x1 - xd >= 6) {
+      c.setLineDash([3, 3]);
+      c.beginPath();
+      c.moveTo(xd, y + 0.5);
+      c.lineTo(x1, y + 0.5);
+      c.stroke();
+      c.setLineDash([]);
+      c.beginPath();
+      c.moveTo(x1, y - 3.5);
+      c.lineTo(x1, y + 4);
+      c.stroke();
+    }
+    i = j + 1;
+  }
+  c.textAlign = 'center';
+}
+
+// `boxes`: the drawn notes with their fret boxes {x, w, y}, in time order.
+function drawTechniques(c, boxes) {
+  const { linked } = stringNeighbours();
+  const boxOf = (n) => boxes.get(n) || { x: tx(n.start) - 1, w: 15, y: stringY(n.string) };
+  c.lineWidth = 1.2;
+  c.font = 'bold 10px ui-monospace, Menlo, monospace';
+  c.textAlign = 'center';
+  c.strokeStyle = c.fillStyle = '#1d1d1f';
+  for (const [n, b] of boxes) {
+    const p = linked.get(n);
+    for (const kind of n.techniques) {
+      if (SLUR.includes(kind)) drawSlur(c, p && boxOf(p), b, kind === 'hammer_on' ? 'H' : 'P');
+      else if (kind === 'slide') drawSlide(c, p && boxOf(p), b, p && n.fret < p.fret ? -1 : 1);
+      else if (kind === 'bend') drawBend(c, b);
+    }
+  }
+  drawPalmMutes(c, boxes);
+  c.lineWidth = 1;
+}
+
 function draw() {
   const c = ctx2d;
   const w = viewWidth();
@@ -751,6 +924,7 @@ function draw() {
   const sel = selectedNote();
   // Notes that would hide each other on one string are laid side by side; their bars keep the true onset.
   const rightEdge = new Map();
+  const boxes = new Map();
   c.font = '12px ui-monospace, Menlo, monospace';
   c.textAlign = 'center';
   for (const n of S.notes) {
@@ -761,7 +935,8 @@ function draw() {
     c.fillStyle = col.bar;
     c.fillRect(tx(n.start), y - 2, Math.max(2, (n.end - n.start) * S.pps), 4);
     const isSel = sel === n;
-    const label = isSel && S.fretBuffer ? `${S.fretBuffer}_` : String(n.fret);
+    const dead = hasTechnique(n, 'dead') ? 'x' : '';
+    const label = isSel && S.fretBuffer ? `${S.fretBuffer}_` : `${n.fret}${dead}`;
     const bw = Math.max(15, c.measureText(label).width + 7);
     const x = Math.max(tx(n.start), (rightEdge.get(n.string) ?? -Infinity) + 2);
     rightEdge.set(n.string, x - 1 + bw);
@@ -775,7 +950,9 @@ function draw() {
     c.fillStyle = isSel ? '#ffffff' : col.text;
     c.fillText(label, x - 1 + bw / 2, y + 0.5);
     S.hits.push({ x0: x - 1, y0: y - 8, x1: x - 1 + bw, y1: y + 8, sel: { kind: 'note', id: n.id } });
+    boxes.set(n, { x: x - 1, w: bw, y });
   }
+  drawTechniques(c, boxes);
 
   const top = waveTop();
   const waveH = h - top - 8;
@@ -851,12 +1028,31 @@ function refresh() {
   renderNotePanel();
 }
 
+function buildTechniqueButtons() {
+  for (const [kind, key, label] of MARK_BUTTONS) {
+    const button = document.createElement('button');
+    button.dataset.kind = kind;
+    button.textContent = `${label} (${key})`;
+    button.addEventListener('click', () => {
+      const n = selectedNote();
+      if (n) toggleTechnique(n, kind);
+      button.blur();
+    });
+    $('#technique-buttons').appendChild(button);
+  }
+}
+
 function renderNotePanel() {
   const info = $('#note-info');
   const table = $('#evidence');
   table.innerHTML = '';
   const n = selectedNote();
   const ghost = selectedGhost();
+  for (const button of $('#technique-buttons').children) {
+    const kind = button.dataset.kind;
+    button.disabled = !n;
+    button.classList.toggle('on', !!n && (kind === 'slur' ? hasSlur(n) : hasTechnique(n, kind)));
+  }
   if (!n && !ghost) {
     info.className = 'hint';
     info.textContent = 'Click a note or press →.';
@@ -1077,6 +1273,11 @@ document.addEventListener('keydown', (e) => {
       refresh();
     },
     t: () => cycleMix(),
+    h: () => n && toggleTechnique(n, 'slur'),
+    s: () => n && toggleTechnique(n, 'slide'),
+    b: () => n && toggleTechnique(n, 'bend'),
+    m: () => n && toggleTechnique(n, 'palm_mute'),
+    x: () => n && toggleTechnique(n, 'dead'),
     g: () => {
       $('#ghost').checked = !$('#ghost').checked;
       refresh();
@@ -1116,6 +1317,8 @@ $('#ghost').addEventListener('change', refresh);
 $('#undo').addEventListener('click', undo);
 $('#redo').addEventListener('click', redo);
 $('#save').addEventListener('click', save);
+$('#predict').addEventListener('click', predictTechniques);
+$('#pdf').addEventListener('click', openPdf);
 $('#status').addEventListener('change', (e) => {
   const status = e.target.value;
   edit(() => {
@@ -1160,5 +1363,6 @@ function tick() {
   requestAnimationFrame(tick);
 }
 
+buildTechniqueButtons();
 route();
 requestAnimationFrame(tick);

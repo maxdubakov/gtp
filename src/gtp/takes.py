@@ -10,6 +10,7 @@ Every note is {id, pitch, start, end, velocity, string, fret}, strings 1 (high e
 fret = pitch - tuning[string - 1] (tuning includes the capo). Prediction notes add `evidence`, the
 string classifier's 6-way distribution (or null); edited notes add `source_id`, the id of the
 prediction note they came from (null for notes the user added). Deleted notes are simply absent.
+Notes may carry `techniques`, a list of TECHNIQUES: predicted by the technique tagger or set in the editor.
 Only takes whose edited.json has status "verified" count as ground truth.
 """
 
@@ -30,6 +31,8 @@ SCHEMA_VERSION = 1
 N_STRINGS = 6
 STRING_NAMES = ['e', 'B', 'G', 'D', 'A', 'E']
 STATUSES = ('draft', 'verified')
+# hammer_on, pull_off and slide describe how the note is reached from the note before it on its string.
+TECHNIQUES = ('hammer_on', 'pull_off', 'slide', 'bend', 'palm_mute', 'dead')
 TAKE_ID = re.compile(r'^\d{8}_\d{6}(_[A-Za-z0-9-]+)?$')
 META_FIELDS = (
     'guitar',
@@ -105,6 +108,8 @@ def validate_notes(notes, tuning, prediction_ids=None):
             raise ValueError(f'pitch must equal tuning[string - 1] + fret: {n}')
         if not 0 <= n['start'] <= n['end']:
             raise ValueError(f'need 0 <= start <= end: {n}')
+        if not set(n.get('techniques') or []) <= set(TECHNIQUES):
+            raise ValueError(f'techniques must be among {TECHNIQUES}: {n}')
         if prediction_ids is not None:
             source = n.get('source_id', 'missing')
             if source is not None and (source not in prediction_ids or source in sources):
@@ -182,7 +187,11 @@ def edited_from_prediction(prediction):
         'capo': prediction['capo'],
         'tempo': prediction['tempo'],
         'notes': [
-            {**{k: n[k] for k in ('id', 'pitch', 'start', 'end', 'velocity', 'string', 'fret')}, 'source_id': n['id']}
+            {
+                **{k: n[k] for k in ('id', 'pitch', 'start', 'end', 'velocity', 'string', 'fret')},
+                'techniques': list(n.get('techniques') or []),
+                'source_id': n['id'],
+            }
             for n in prediction['notes']
         ],
     }
@@ -212,7 +221,7 @@ def save_edited(d, notes, status, base_updated=None):
     if status not in STATUSES:
         raise ValueError(f'status must be one of {STATUSES}')
     keys = ('id', 'source_id', 'pitch', 'start', 'end', 'velocity', 'string', 'fret')
-    notes = ordered([{k: n.get(k) for k in keys} for n in notes])
+    notes = ordered([{**{k: n.get(k) for k in keys}, 'techniques': list(n.get('techniques') or [])} for n in notes])
     for n in notes:
         n['start'], n['end'] = round(float(n['start']), 4), round(float(n['end']), 4)
     validate_notes(notes, prediction['tuning'], prediction_ids={n['id'] for n in prediction['notes']})
