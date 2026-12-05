@@ -2,7 +2,7 @@
 
   data/takes/<take_id>/
     audio.wav        the recording as captured, at its original rate
-    prediction.json  the pipeline's output; written once, never modified
+    prediction.json  the pipeline's output; written once (the riff page writes it again for another capo)
     edited.json      the user's corrected tab; absent until first saved from the editor
     meta.json        recording metadata (guitar, mic, room, ...), edited by the user
 

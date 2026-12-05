@@ -26,6 +26,7 @@
         <div id="devices">
           <label>Microphone <select id="mic"></select></label>
           <label>Camera <select id="cam"></select></label>
+          <label title="Fret the capo is on; 0 = no capo. Frets in the tab are counted from it.">Capo <input type="number" id="capo" min="0" max="12" value="0"></label>
         </div>
         <div id="audio-settings" class="hint mono"></div>
       </div>
@@ -56,6 +57,10 @@
         <button id="zoom-in" title="Zoom in (Ctrl/Cmd + wheel)">+</button>
         <label><input type="checkbox" id="follow" checked> Follow</label>
         <label id="techniques-toggle" hidden><input type="checkbox" id="techniques" checked> Techniques</label>
+      </span>
+      <span class="group">
+        <label title="Fret the capo was on; 0 = no capo. Frets in the tab are counted from it.">Capo <input type="number" id="riff-capo" min="0" max="12" value="0"></label>
+        <button id="set-capo" title="Transcribe this recording again with the capo on this fret" disabled>Transcribe again</button>
       </span>
       <span id="riff-info" class="group right hint"></span>
     </div>

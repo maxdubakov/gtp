@@ -19,6 +19,7 @@ const TECHNIQUE_LEGEND = {
   dead: 'x dead note',
 };
 const MARK_COLORS = { lit: '#2f6fde', past: '#a9a9b0', future: '#55555a' };
+const CAPO_KEY = 'gtp-riff-capo';
 
 const $ = (sel) => document.querySelector(sel);
 const canvas = $('#canvas');
@@ -215,6 +216,7 @@ async function upload() {
     form.append('video', new Blob(rec.chunks, { type }), `video.${type === 'video/mp4' ? 'mp4' : 'webm'}`);
     form.append('audio', new Blob([encodeWav(rec.pcm, rec.ctx.sampleRate)], { type: 'audio/wav' }), 'audio.wav');
     form.append('mic', $('#mic').selectedOptions[0] ? $('#mic').selectedOptions[0].text : '');
+    form.append('capo', String(capoOf('#capo')));
     $('#rec-status').textContent = `Uploading ${seconds.toFixed(1)} s…`;
     const { id } = await api('/api/riffs', { method: 'POST', body: form });
     rec.pcm = [];
@@ -233,6 +235,42 @@ async function upload() {
 function toggleRecording() {
   if (rec.recording) stopRecording();
   else startRecording().catch((err) => message(`Cannot record: ${err.message}`));
+}
+
+function capoOf(sel) {
+  return Math.max(0, Math.min(12, Math.round(Number($(sel).value) || 0)));
+}
+
+function rememberCapo() {
+  $('#capo').value = capoOf('#capo');
+  try {
+    localStorage.setItem(CAPO_KEY, $('#capo').value);
+  } catch {
+    // Storage can be unavailable (private window); the capo then starts at 0 each time.
+  }
+}
+
+function restoreCapo() {
+  try {
+    $('#capo').value = localStorage.getItem(CAPO_KEY) || '0';
+  } catch {
+    $('#capo').value = '0';
+  }
+}
+
+async function setCapo() {
+  if (!R) return;
+  const id = R.id;
+  try {
+    await api(`/api/riffs/${encodeURIComponent(id)}/capo`, { method: 'POST', body: JSON.stringify({ capo: capoOf('#riff-capo') }) });
+    await openRiff(id, routeToken);
+  } catch (err) {
+    $('#riff-info').textContent = `Cannot change the capo: ${err.message}`;
+  }
+}
+
+function showCapoButton() {
+  $('#set-capo').disabled = !R || R.corrected || capoOf('#riff-capo') === R.capo;
 }
 
 async function showList() {
@@ -298,6 +336,7 @@ async function openRiff(id, token) {
   closeRiff();
   $('#riff-title').textContent = id;
   $('#riff-info').textContent = '';
+  $('#riff-capo').disabled = $('#set-capo').disabled = true;
   document.title = `${id} · GTP riffs`;
   let riff = await api(`/api/riffs/${encodeURIComponent(id)}`);
   while (riff.status !== 'done') {
@@ -322,6 +361,8 @@ async function openRiff(id, token) {
   R = {
     id,
     notes,
+    capo: riff.prediction.capo,
+    corrected: riff.corrected,
     duration: Math.max(riff.riff.duration || 0, ...notes.map((n) => n.end)),
     pps: 120,
     marks: kinds.length ? techniqueMarks(notes) : null,
@@ -333,7 +374,12 @@ async function openRiff(id, token) {
   $('#processing').hidden = true;
   video.hidden = canvas.hidden = hscroll.hidden = false;
   video.src = `/api/riffs/${encodeURIComponent(id)}/video`;
+  $('#riff-capo').value = R.capo;
+  $('#riff-capo').disabled = R.corrected;
+  showCapoButton();
   const info = [`${notes.length} notes`];
+  if (R.capo) info.push(`capo ${R.capo}`);
+  if (riff.capo_error) info.unshift(`The new transcription failed (${riff.capo_error}); this is the earlier tab`);
   if (riff.prediction.unplaced.length) info.push(`${riff.prediction.unplaced.length} without a tab`);
   if (riff.riff.processing_s != null) info.push(`transcribed in ${riff.riff.processing_s} s`);
   $('#riff-info').textContent = info.join(' · ');
@@ -624,6 +670,12 @@ document.addEventListener('click', (e) => {
     openDevices().catch((err) => message(`Cannot open the device: ${err.message}`));
   }),
 );
+$('#capo').addEventListener('change', (e) => {
+  e.target.blur();
+  rememberCapo();
+});
+$('#riff-capo').addEventListener('input', showCapoButton);
+$('#set-capo').addEventListener('click', setCapo);
 $('#record').addEventListener('click', toggleRecording);
 $('#play').addEventListener('click', togglePlay);
 $('#zoom-in').addEventListener('click', () => zoom(1.5));
@@ -668,5 +720,6 @@ function tick() {
   requestAnimationFrame(tick);
 }
 
+restoreCapo();
 route();
 requestAnimationFrame(tick);

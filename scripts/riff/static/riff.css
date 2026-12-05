@@ -151,6 +151,15 @@ button:disabled {
   margin-left: 6px;
 }
 
+input[type=number] {
+  font: inherit;
+  width: 3.4em;
+  padding: 3px 6px;
+  margin-left: 6px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+}
+
 #audio-settings {
   font-size: 12px;
   line-height: 1.5;
